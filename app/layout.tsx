@@ -1,12 +1,14 @@
-import type { Metadata } from "next";
-import { Inter } from "next/font/google";
+import type { Metadata, Viewport } from "next";
 import "./globals.css";
 
-const inter = Inter({ subsets: ["latin"] });
-
 export const metadata: Metadata = {
-  title: "T.C. Selçuk Üniversitesi - ÇAP & YDP Yönetim Portalı",
-  description: "Çift Anadal ve Yandal Akademik Yönetim Sistemi",
+  title: "T.C. Selçuk Üniversitesi · ÇAP & YDP Akademik Takip Portalı",
+  description:
+    "T.C. Selçuk Üniversitesi Çift Anadal (ÇAP) ve Yandal (YDP) Programları Akademik Takip ve Yönetim Sistemi",
+};
+
+export const viewport: Viewport = {
+  themeColor: "#1c458b",
 };
 
 export default function RootLayout({
@@ -16,7 +18,7 @@ export default function RootLayout({
 }>) {
   return (
     <html lang="tr">
-      <body className={`${inter.className} bg-slate-50 text-slate-800 antialiased`}>
+      <body className="bg-[#f8fafc] text-[#1e293b] antialiased">
         {children}
       </body>
     </html>
