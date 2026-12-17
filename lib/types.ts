@@ -52,6 +52,16 @@ export interface CourseRecord {
   status: string;
   reviewStatus: string;
   grade: string | null;
+  /** Ara sınav notu (0-100). Final ile birlikte dolduğunda harf notu hesaplanır. */
+  midtermScore: number | null;
+  /** Yarıyıl sonu sınav notu (0-100). */
+  finalScore: number | null;
+  /** Vize ve finalden hesaplanan 100'lük başarı notu. */
+  successScore: number | null;
+  /** Harf notunun 4'lük karşılığı; G/K/M işaretlerinde boştur. */
+  gradePoints: number | null;
+  /** "VizeFinal" (hesaplanmış) veya "HarfNotu" (transkriptten girilmiş). */
+  gradeEntryMode: string | null;
   attempt: number;
   reason: string | null;
   isHistoricalEntry: boolean;
@@ -65,6 +75,31 @@ export interface CourseSummary {
   plannedCourses: number;
   activeCourses: number;
   pendingRecords: number;
+  /** Notu henüz oluşmamış, devam eden ders sayısı. */
+  ongoingCourses: number;
+  /** Program GANO'su, 4'lük ölçekte (AKTS ağırlıklı). */
+  programGpa: number | null;
+  /** Program ortalaması, 100'lük ölçekte — ÇAP mezuniyet şartı bu ölçektedir. */
+  programScore: number | null;
+  meetsDoubleMajorGraduationScore: boolean;
+  graduationScoreThreshold: number;
+}
+
+export interface GradeBand {
+  letter: string;
+  points: number | null;
+  description: string;
+  minScore: number;
+  maxScore: number;
+}
+
+export interface GradeScale {
+  midtermWeight: number;
+  finalWeight: number;
+  doubleMajorGraduationScore: number;
+  doubleMajorToleranceScore: number;
+  bands: GradeBand[];
+  manualMarks: { letter: string; points: number | null; description: string }[];
 }
 
 export interface ProtocolItem {

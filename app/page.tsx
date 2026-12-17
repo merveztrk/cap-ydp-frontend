@@ -8,6 +8,7 @@ import { ContactInfoModal } from "@/components/ContactInfoModal";
 import { CsvImportPanel } from "@/components/CsvImportPanel";
 import { DirectiveVersionsPanel } from "@/components/DirectiveVersionsPanel";
 import { DocumentArchiveSection } from "@/components/DocumentArchiveSection";
+import { GradeDraftPayload, GradeEntrySection } from "@/components/GradeEntrySection";
 import { MessagingSection } from "@/components/MessagingSection";
 import {
   GlobalAlertSummaryItem,
@@ -31,6 +32,7 @@ import {
   CourseSummary,
   CsvImportResult,
   DOCUMENT_STATUS_LABELS,
+  GradeScale,
   DocumentItem,
   EEM_BM_PROTOCOL_PRESET,
   METRIC_LABELS,
@@ -62,8 +64,14 @@ const PORTAL_DISCLAIMER =
   "T.C. Selçuk Üniversitesi ÇAP & YDP Akademik Takip Portalı. Belgeler güvenlik taramasından geçirilerek saklanır; tüm akademik işlemler değiştirilemez denetim kaydına yazılır.";
 
 async function readMessage(response: Response): Promise<string> {
+  const fallbackError =
+    response.status === 401
+      ? "Oturum süreniz doldu. Lütfen sayfayı yenileyip tekrar giriş yapın."
+      : response.status === 403
+        ? "Bu işlem için yetkiniz bulunmuyor."
+        : `İstek başarısız (HTTP ${response.status}).`;
   const text = await response.text();
-  if (!text) return response.ok ? "" : `İstek başarısız (HTTP ${response.status}).`;
+  if (!text) return response.ok ? "" : fallbackError;
   try {
     const body: unknown = JSON.parse(text);
     if (body && typeof body === "object" && "message" in body && typeof body.message === "string") {
@@ -72,7 +80,7 @@ async function readMessage(response: Response): Promise<string> {
   } catch {
     return text;
   }
-  return response.ok ? "" : `İstek başarısız (HTTP ${response.status}).`;
+  return response.ok ? "" : fallbackError;
 }
 
 export default function AcademicPortal() {
@@ -127,17 +135,20 @@ export default function AcademicPortal() {
 
   const [studentForm, setStudentForm] = useState({
     studentNumber: "", firstName: "", lastName: "", email: "", majorDepartment: "",
-    program: "CAP", admissionTerm: "", temporaryPassword: ""
+    program: "CAP", admissionTerm: "", majorGpa: "", temporaryPassword: ""
   });
   const [staffForm, setStaffForm] = useState({ email: "", temporaryPassword: "", role: "BOLUM_BASKANI" });
   const [courseForm, setCourseForm] = useState({
     courseId: "", protocolItemId: "", academicYear: "", term: "Güz", status: "Planlandı", grade: "",
+    midtermScore: "", finalScore: "", gradeMode: "scores" as "scores" | "letter",
     attempt: "1", reason: "", historicalEntry: false
   });
   const [editingRecordId, setEditingRecordId] = useState<number | null>(null);
   const [editRecordForm, setEditRecordForm] = useState({
-    academicYear: "", term: "Güz", status: "Planlandı", grade: "", reviewStatus: "Onaylandı", reason: ""
+    academicYear: "", term: "Güz", status: "Planlandı", grade: "",
+    midtermScore: "", finalScore: "", reviewStatus: "Onaylandı", reason: ""
   });
+  const [gradeScale, setGradeScale] = useState<GradeScale | null>(null);
   const [courseRequestForm, setCourseRequestForm] = useState({ courseCode: "", description: "" });
   const [advisingForm, setAdvisingForm] = useState({
     majorGpa: "",
@@ -246,12 +257,14 @@ export default function AcademicPortal() {
     const isCoord = activeUser.roles.includes("KOORDINATOR");
     await refreshCatalog(isCoord);
 
-    const [rulesRes, protocolsRes] = await Promise.all([
+    const [rulesRes, protocolsRes, scaleRes] = await Promise.all([
       request("/api/academic/rules"),
-      request("/api/academic/protocols")
+      request("/api/academic/protocols"),
+      request("/api/academic/grade-scale")
     ]);
     setRuleVersions(await rulesRes.json() as RuleVersionItem[]);
     setProtocols(await protocolsRes.json() as ProtocolVersionItem[]);
+    setGradeScale(await scaleRes.json() as GradeScale);
 
     if (activeUser.roles.includes("OGRENCI")) {
       const response = await request("/api/academic/me/student");
@@ -459,10 +472,13 @@ export default function AcademicPortal() {
     setError("");
     setNotice("");
     try {
-      await request("/api/academic/students", { method: "POST", body: JSON.stringify(studentForm) });
+      await request("/api/academic/students", {
+        method: "POST",
+        body: JSON.stringify({ ...studentForm, majorGpa: Number(studentForm.majorGpa) })
+      });
       setStudentForm({
         studentNumber: "", firstName: "", lastName: "", email: "", majorDepartment: "",
-        program: "CAP", admissionTerm: "", temporaryPassword: ""
+        program: "CAP", admissionTerm: "", majorGpa: "", temporaryPassword: ""
       });
       setNotice("Öğrenci kaydı ve hesabı oluşturuldu.");
       if (user) await loadDashboard(user);
@@ -508,7 +524,9 @@ export default function AcademicPortal() {
           term: courseForm.term,
           status: courseForm.status,
           attempt: Number(courseForm.attempt),
-          grade: courseForm.grade || null,
+          grade: courseForm.gradeMode === "letter" ? (courseForm.grade || null) : null,
+          midtermScore: courseForm.gradeMode === "scores" && courseForm.midtermScore !== "" ? Number(courseForm.midtermScore) : null,
+          finalScore: courseForm.gradeMode === "scores" && courseForm.finalScore !== "" ? Number(courseForm.finalScore) : null,
           reason: courseForm.reason || null,
           historicalEntry: courseForm.historicalEntry,
           recordType: courseForm.status === "Planlandı" ? "Plan" : "Dönem Kaydı"
@@ -517,10 +535,48 @@ export default function AcademicPortal() {
       setNotice(user.roles.includes("KOORDINATOR") || courseForm.historicalEntry
         ? "Ders kaydı eklendi."
         : "Ders kaydı koordinatör onayına gönderildi.");
-      setCourseForm({ ...courseForm, courseId: "", protocolItemId: "", grade: "", reason: "" });
+      setCourseForm({ ...courseForm, courseId: "", protocolItemId: "", grade: "", midtermScore: "", finalScore: "", reason: "" });
       await refreshStudentBundle(selectedStudentId, user);
     } catch (recordError) {
       setError(recordError instanceof Error ? recordError.message : "Ders kaydı eklenemedi.");
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const saveBulkGrades = async (entries: GradeDraftPayload[], reason: string) => {
+    if (selectedStudentId === null || !user) return false;
+    setSubmitting(true);
+    setError("");
+    setNotice("");
+    try {
+      const response = await request(`/api/academic/students/${selectedStudentId}/grade-entry`, {
+        method: "POST",
+        body: JSON.stringify({ entries, reason: reason || null })
+      });
+      const body = await response.json() as { saved: number };
+      await refreshStudentBundle(selectedStudentId, user);
+      setNotice(`${body.saved} dersin notu kaydedildi; harf notları otomatik hesaplandı.`);
+      return true;
+    } catch (gradeError) {
+      setError(gradeError instanceof Error ? gradeError.message : "Notlar kaydedilemedi.");
+      return false;
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const syncProtocolCatalog = async (protocolId: number) => {
+    setSubmitting(true);
+    setError("");
+    setNotice("");
+    try {
+      const response = await request(`/api/academic/protocols/${protocolId}/sync-catalog`, { method: "POST" });
+      const body = await response.json() as { message: string };
+      await refreshCatalog(false);
+      setNotice(body.message);
+    } catch (syncError) {
+      setError(syncError instanceof Error ? syncError.message : "Protokol dersleri kataloğa aktarılamadı.");
     } finally {
       setSubmitting(false);
     }
@@ -552,7 +608,9 @@ export default function AcademicPortal() {
       academicYear: record.academicYear,
       term: record.term,
       status: record.status,
-      grade: record.grade ?? "",
+      grade: record.gradeEntryMode === "HarfNotu" ? (record.grade ?? "") : "",
+      midtermScore: record.midtermScore === null ? "" : String(record.midtermScore),
+      finalScore: record.finalScore === null ? "" : String(record.finalScore),
       reviewStatus: record.reviewStatus === "Bekliyor" ? "Onaylandı" : record.reviewStatus,
       reason: ""
     });
@@ -572,6 +630,8 @@ export default function AcademicPortal() {
           term: editRecordForm.term,
           status: editRecordForm.status,
           grade: editRecordForm.grade || null,
+          midtermScore: editRecordForm.midtermScore !== "" ? Number(editRecordForm.midtermScore) : null,
+          finalScore: editRecordForm.finalScore !== "" ? Number(editRecordForm.finalScore) : null,
           reviewStatus: editRecordForm.reviewStatus,
           reason: editRecordForm.reason
         })
@@ -1223,6 +1283,21 @@ export default function AcademicPortal() {
     }
   }
 
+  // Ders ekleme formundaki vize/final için harf notu önizlemesi; hesabın kaynağı backend'dir.
+  const addFormGradePreview = (() => {
+    if (!gradeScale || courseForm.gradeMode !== "scores") return null;
+    if (courseForm.midtermScore === "" || courseForm.finalScore === "") return null;
+    const midterm = Number(courseForm.midtermScore);
+    const final = Number(courseForm.finalScore);
+    if (!Number.isFinite(midterm) || !Number.isFinite(final)) return null;
+    if (midterm < 0 || midterm > 100 || final < 0 || final > 100) return null;
+    const score = midterm * gradeScale.midtermWeight + final * gradeScale.finalWeight;
+    const rounded = Math.min(100, Math.max(0, Math.round(score)));
+    const band = gradeScale.bands.find(item => rounded >= item.minScore && rounded <= item.maxScore);
+    if (!band) return null;
+    return band.letter;
+  })();
+
   const needsTranscriptForGrade =
     isStudent && (courseForm.status === "Geçti" || courseForm.status === "Kaldı");
   const hasTranscriptForFormTerm = Boolean(
@@ -1473,6 +1548,7 @@ export default function AcademicPortal() {
                 <input required maxLength={50} placeholder="Soyad" value={studentForm.lastName} onChange={event => setStudentForm({ ...studentForm, lastName: event.target.value })} className={inputClass} />
                 <input required type="email" placeholder="Okul e-postası" value={studentForm.email} onChange={event => setStudentForm({ ...studentForm, email: event.target.value })} className={inputClass} />
                 <input required placeholder="Anadal bölümü" value={studentForm.majorDepartment} onChange={event => setStudentForm({ ...studentForm, majorDepartment: event.target.value })} className={inputClass} />
+                <input required type="number" min="0" max="4" step="0.01" placeholder="Anadal GANO (0-4)" value={studentForm.majorGpa} onChange={event => setStudentForm({ ...studentForm, majorGpa: event.target.value })} className={inputClass} />
                 <select value={studentForm.program} onChange={event => setStudentForm({ ...studentForm, program: event.target.value })} className={inputClass}>
                   <option value="CAP">ÇAP</option><option value="YDP">YDP</option>
                 </select>
@@ -1660,6 +1736,17 @@ export default function AcademicPortal() {
                   <form onSubmit={addCourseRecord} className="mt-5 grid gap-3 rounded-xl border border-slate-200 bg-[#f8fafc] p-4 sm:grid-cols-2 lg:grid-cols-4">
                     <div className="sm:col-span-2 lg:col-span-4 flex flex-wrap items-center justify-between gap-3">
                       <h3 className="text-sm font-bold text-[#0d2d5e]">Ders Planı / Dönem Kaydı / Not Ekle</h3>
+                      {isCoordinator && protocolProgress?.protocol && (
+                        <button
+                          type="button"
+                          disabled={submitting}
+                          onClick={() => void syncProtocolCatalog(protocolProgress.protocol!.id)}
+                          className="cursor-pointer rounded-lg border border-[#1c458b]/30 bg-white px-3 py-1.5 text-xs font-semibold text-[#1c458b] transition-colors hover:border-[#1c458b] hover:bg-[#1c458b]/5 disabled:cursor-not-allowed disabled:opacity-60"
+                          title="Protokoldeki ders kodlarını ders kataloğuna ekler; böylece dersler aşağıdaki açılır listeden seçilebilir."
+                        >
+                          Protokol derslerini kataloğa aktar
+                        </button>
+                      )}
                       <div className="relative min-w-60">
                         <Search className="pointer-events-none absolute left-3 top-2.5 h-3.5 w-3.5 text-slate-400" aria-hidden="true" />
                         <input
@@ -1707,7 +1794,61 @@ export default function AcademicPortal() {
                         </select>
                       </label>
                     )}
-                    {(courseForm.status === "Geçti" || courseForm.status === "Kaldı") && (
+                    {isCoordinator && courseForm.status !== "Muaf" && courseForm.status !== "Çıkarıldı" && (
+                      <div className="sm:col-span-2 lg:col-span-4 rounded-lg border border-slate-200 bg-white p-3">
+                        <div className="flex flex-wrap items-center gap-4">
+                          <span className="text-xs font-bold uppercase tracking-wider text-[#0d2d5e]">Not girişi</span>
+                          <label className="flex items-center gap-1.5 text-sm text-[#334155]">
+                            <input
+                              type="radio" name="gradeMode" checked={courseForm.gradeMode === "scores"}
+                              onChange={() => setCourseForm({ ...courseForm, gradeMode: "scores", grade: "" })}
+                              className="h-3.5 w-3.5 accent-[#1c458b]"
+                            />
+                            Vize / final gir (harf notu hesaplansın)
+                          </label>
+                          <label className="flex items-center gap-1.5 text-sm text-[#334155]">
+                            <input
+                              type="radio" name="gradeMode" checked={courseForm.gradeMode === "letter"}
+                              onChange={() => setCourseForm({ ...courseForm, gradeMode: "letter", midtermScore: "", finalScore: "" })}
+                              className="h-3.5 w-3.5 accent-[#1c458b]"
+                            />
+                            Harf notunu transkriptten gir
+                          </label>
+                        </div>
+
+                        {courseForm.gradeMode === "scores" ? (
+                          <div className="mt-2.5 grid gap-3 sm:grid-cols-3">
+                            <label className="text-xs font-medium text-[#334155]">Vize notu (0-100)
+                              <input type="number" min="0" max="100" step="0.01" placeholder="Boş bırakılabilir" value={courseForm.midtermScore}
+                                onChange={event => setCourseForm({ ...courseForm, midtermScore: event.target.value })} className={`mt-1 ${inputClass}`} />
+                            </label>
+                            <label className="text-xs font-medium text-[#334155]">Final notu (0-100)
+                              <input type="number" min="0" max="100" step="0.01" placeholder="Boş bırakılabilir" value={courseForm.finalScore}
+                                onChange={event => setCourseForm({ ...courseForm, finalScore: event.target.value })} className={`mt-1 ${inputClass}`} />
+                            </label>
+                            <div className="self-end rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-[#334155]">
+                              <span className="block text-[#64748b]">Oluşacak harf notu</span>
+                              <strong className="text-sm">{addFormGradePreview}</strong>
+                            </div>
+                          </div>
+                        ) : (
+                          <label className="mt-2.5 block max-w-xs text-xs font-medium text-[#334155]">Harf notu
+                            <select value={courseForm.grade} onChange={event => setCourseForm({ ...courseForm, grade: event.target.value })} className={`mt-1 ${inputClass}`}>
+                              <option value="">Seçin</option>
+                              {gradeScale?.bands.map(band => (
+                                <option key={band.letter} value={band.letter}>
+                                  {band.letter} · {band.description} ({band.minScore}-{band.maxScore})
+                                </option>
+                              ))}
+                              {gradeScale?.manualMarks.map(mark => (
+                                <option key={mark.letter} value={mark.letter}>{mark.letter} · {mark.description}</option>
+                              ))}
+                            </select>
+                          </label>
+                        )}
+                      </div>
+                    )}
+                    {!isCoordinator && (courseForm.status === "Geçti" || courseForm.status === "Kaldı") && (
                       <input required maxLength={5} placeholder="Not (ör. AA, BA)" value={courseForm.grade} onChange={event => setCourseForm({ ...courseForm, grade: event.target.value })} className={`self-end ${inputClass}`} />
                     )}
                     <input required type="number" min="1" max="20" placeholder="Deneme no" value={courseForm.attempt} onChange={event => setCourseForm({ ...courseForm, attempt: event.target.value })} className={`self-end ${inputClass}`} />
@@ -1735,8 +1876,8 @@ export default function AcademicPortal() {
                 )}
 
                 {isCoordinator && editingRecordId !== null && (
-                  <form onSubmit={submitEditRecord} className="mt-4 grid gap-3 rounded-xl border border-[#1c458b]/30 bg-[#1c458b]/5 p-4 sm:grid-cols-2 lg:grid-cols-6">
-                    <p className="text-xs font-bold uppercase tracking-wider text-[#0d2d5e] sm:col-span-2 lg:col-span-6">
+                  <form onSubmit={submitEditRecord} className="mt-4 grid gap-3 rounded-xl border border-[#1c458b]/30 bg-[#1c458b]/5 p-4 sm:grid-cols-2 lg:grid-cols-8">
+                    <p className="text-xs font-bold uppercase tracking-wider text-[#0d2d5e] sm:col-span-2 lg:col-span-8">
                       Ders Kaydını Düzelt / Listeden Çıkar (#{editingRecordId})
                     </p>
                     <input required pattern="\d{4}-\d{4}" value={editRecordForm.academicYear} onChange={event => setEditRecordForm({ ...editRecordForm, academicYear: event.target.value })} className={inputClass} />
@@ -1746,11 +1887,13 @@ export default function AcademicPortal() {
                     <select value={editRecordForm.status} onChange={event => setEditRecordForm({ ...editRecordForm, status: event.target.value })} className={inputClass}>
                       <option>Planlandı</option><option>Alındı</option><option>Geçti</option><option>Kaldı</option><option>Muaf</option><option>Çıkarıldı</option>
                     </select>
-                    <input maxLength={5} placeholder="Not" value={editRecordForm.grade} onChange={event => setEditRecordForm({ ...editRecordForm, grade: event.target.value })} className={inputClass} />
+                    <input type="number" min="0" max="100" step="0.01" placeholder="Vize" value={editRecordForm.midtermScore} onChange={event => setEditRecordForm({ ...editRecordForm, midtermScore: event.target.value, grade: "" })} className={inputClass} />
+                    <input type="number" min="0" max="100" step="0.01" placeholder="Final" value={editRecordForm.finalScore} onChange={event => setEditRecordForm({ ...editRecordForm, finalScore: event.target.value, grade: "" })} className={inputClass} />
+                    <input maxLength={5} placeholder="Harf notu (vize/final yoksa)" value={editRecordForm.grade} onChange={event => setEditRecordForm({ ...editRecordForm, grade: event.target.value, midtermScore: "", finalScore: "" })} className={inputClass} />
                     <select value={editRecordForm.reviewStatus} onChange={event => setEditRecordForm({ ...editRecordForm, reviewStatus: event.target.value })} className={inputClass}>
                       <option>Onaylandı</option><option>Reddedildi</option><option>İptal</option>
                     </select>
-                    <input required maxLength={1000} placeholder="Düzeltme / çıkarma gerekçesi (zorunlu)" value={editRecordForm.reason} onChange={event => setEditRecordForm({ ...editRecordForm, reason: event.target.value })} className={`sm:col-span-2 lg:col-span-4 ${inputClass}`} />
+                    <input required maxLength={1000} placeholder="Düzeltme / çıkarma gerekçesi (zorunlu)" value={editRecordForm.reason} onChange={event => setEditRecordForm({ ...editRecordForm, reason: event.target.value })} className={`sm:col-span-2 lg:col-span-6 ${inputClass}`} />
                     <div className="flex gap-2 sm:col-span-2 lg:col-span-2">
                       <button disabled={submitting} className={`flex-1 ${primaryButtonClass}`}>Değişikliği kaydet</button>
                       <button type="button" onClick={() => setEditingRecordId(null)} className="cursor-pointer rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm font-medium text-[#334155]">Vazgeç</button>
@@ -1759,13 +1902,16 @@ export default function AcademicPortal() {
                 )}
 
                 <div className="mt-5 overflow-x-auto rounded-lg border border-slate-200">
-                  <table className="w-full min-w-[780px] text-left text-sm">
+                  <table className="w-full min-w-[1040px] text-left text-sm">
                     <thead className="border-b border-slate-200 bg-[#1c458b]/5 text-xs font-bold uppercase tracking-wider text-[#0d2d5e]">
                       <tr>
                         <th className="p-3">Ders</th>
                         <th className="p-3">Dönem</th>
                         <th className="p-3">Deneme</th>
-                        <th className="p-3">Not</th>
+                        <th className="p-3">Vize</th>
+                        <th className="p-3">Final</th>
+                        <th className="p-3">Başarı</th>
+                        <th className="p-3">Harf</th>
                         <th className="p-3">Durum</th>
                         <th className="p-3">İnceleme</th>
                         {isCoordinator && <th className="p-3">İşlem</th>}
@@ -1782,7 +1928,19 @@ export default function AcademicPortal() {
                           </td>
                           <td className="p-3 text-[#334155]">{record.academicYear} {record.term}</td>
                           <td className="p-3 text-[#334155]">{record.attempt}</td>
-                          <td className="p-3 font-medium text-[#1e293b]">{record.grade ?? "—"}</td>
+                          <td className="p-3 text-[#334155]">{record.midtermScore?.toLocaleString("tr-TR", { maximumFractionDigits: 2 }) ?? "—"}</td>
+                          <td className="p-3 text-[#334155]">{record.finalScore?.toLocaleString("tr-TR", { maximumFractionDigits: 2 }) ?? "—"}</td>
+                          <td className="p-3 text-[#334155]">{record.successScore?.toLocaleString("tr-TR", { maximumFractionDigits: 2 }) ?? "—"}</td>
+                          <td className="p-3 font-medium text-[#1e293b]">
+                            {record.grade ?? (record.midtermScore !== null && record.finalScore === null
+                              ? <span className="text-xs font-normal text-amber-700">devam ediyor</span>
+                              : "—")}
+                            {record.gradePoints !== null && (
+                              <span className="mt-0.5 block text-xs font-normal text-[#64748b]">
+                                {record.gradePoints.toLocaleString("tr-TR", { minimumFractionDigits: 2 })} / 4,00
+                              </span>
+                            )}
+                          </td>
                           <td className="p-3 text-[#334155]">{record.status}</td>
                           <td className="p-3">
                             <span className={`inline-block rounded-full border px-2.5 py-0.5 text-xs font-semibold ${getStatusBadgeClass(record.reviewStatus)}`}>
@@ -1808,7 +1966,7 @@ export default function AcademicPortal() {
                       ))}
                       {records.length === 0 && (
                         <tr>
-                          <td colSpan={isCoordinator ? 7 : 6} className="p-6 text-center text-[#64748b]">
+                          <td colSpan={isCoordinator ? 11 : 10} className="p-6 text-center text-[#64748b]">
                             Henüz ders kaydı yok.
                           </td>
                         </tr>
@@ -1816,6 +1974,20 @@ export default function AcademicPortal() {
                     </tbody>
                   </table>
                 </div>
+
+                {isCoordinator && (
+                  <div className="mt-6">
+                    <GradeEntrySection
+                      records={records}
+                      summary={courseSummary}
+                      scale={gradeScale}
+                      submitting={submitting}
+                      inputClass={inputClass}
+                      primaryButtonClass={primaryButtonClass}
+                      onSave={saveBulkGrades}
+                    />
+                  </div>
+                )}
 
                 {/* Katalog dışı ders talepleri */}
                 <div className="mt-6 border-t border-slate-200 pt-5">
