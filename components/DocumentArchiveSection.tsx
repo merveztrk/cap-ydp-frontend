@@ -131,7 +131,7 @@ export function DocumentArchiveSection({
           <p className="mt-1.5 flex items-center gap-1.5 text-xs text-[#475569]">
             <ShieldCheck className="h-4 w-4 shrink-0 text-[#1c458b]" aria-hidden="true" />
             <span>
-              Tüm belgeler (PDF, PNG, JPG) virüs taramasından (ClamAV) geçirilerek özel depoda sürüm geçmişiyle saklanır; eski sürümler silinmez.
+              Belgeler (PDF, PNG, JPG) özel depoda sürüm geçmişiyle saklanır; eski sürümler silinmez.
             </span>
           </p>
         </div>

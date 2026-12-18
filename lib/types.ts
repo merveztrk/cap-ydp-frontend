@@ -18,6 +18,7 @@ export interface Student {
   admissionTerm: string;
   status: string;
   gano?: number | null;
+  ganoSource?: string | null;
   programGano?: number | null;
   anadalGanoViolations?: number;
   programGanoLowTerms?: number;

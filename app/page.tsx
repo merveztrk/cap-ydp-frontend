@@ -5,6 +5,7 @@ import { FormEvent, useCallback, useEffect, useState } from "react";
 import { AlertCircle, ArrowLeft, CheckCircle2, Printer, Search, X } from "lucide-react";
 import { CatalogManager } from "@/components/CatalogManager";
 import { ContactInfoModal } from "@/components/ContactInfoModal";
+import { GpaEntryModal } from "@/components/GpaEntryModal";
 import { CsvImportPanel } from "@/components/CsvImportPanel";
 import { DirectiveVersionsPanel } from "@/components/DirectiveVersionsPanel";
 import { DocumentArchiveSection } from "@/components/DocumentArchiveSection";
@@ -61,7 +62,7 @@ const secondaryButtonClass =
   "cursor-pointer rounded-lg border border-[#1c458b]/30 bg-white px-4 py-2 text-sm font-semibold text-[#1c458b] transition-colors hover:border-[#1c458b] hover:bg-[#1c458b]/5 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#1c458b] disabled:cursor-not-allowed disabled:opacity-60";
 
 const PORTAL_DISCLAIMER =
-  "T.C. Selçuk Üniversitesi ÇAP & YDP Akademik Takip Portalı. Belgeler güvenlik taramasından geçirilerek saklanır; tüm akademik işlemler değiştirilemez denetim kaydına yazılır.";
+  "T.C. Selçuk Üniversitesi ÇAP & YDP Akademik Takip Portalı. Belgeler özel depoda sürüm geçmişiyle saklanır; tüm akademik işlemler değiştirilemez denetim kaydına yazılır.";
 
 async function readMessage(response: Response): Promise<string> {
   const fallbackError =
@@ -111,6 +112,7 @@ export default function AcademicPortal() {
   const [passwordModalOpen, setPasswordModalOpen] = useState(false);
   const [contactModalOpen, setContactModalOpen] = useState(false);
   const [printableFormOpen, setPrintableFormOpen] = useState(false);
+  const [gpaModalOpen, setGpaModalOpen] = useState(false);
   const [loginEmail, setLoginEmail] = useState("");
   const [loginPassword, setLoginPassword] = useState("");
   const [setupKey, setSetupKey] = useState("");
@@ -466,6 +468,27 @@ export default function AcademicPortal() {
     }
   };
 
+  const saveMyGpa = async (majorGpa: number | null): Promise<boolean> => {
+    setSubmitting(true);
+    setError("");
+    setNotice("");
+    try {
+      const response = await request("/api/academic/me/gpa", {
+        method: "PUT",
+        body: JSON.stringify({ majorGpa })
+      });
+      const updated = await response.json() as { gano: number | null; ganoSource: string | null; message?: string };
+      setStudent(prev => prev ? { ...prev, gano: updated.gano, ganoSource: updated.ganoSource } : prev);
+      setNotice(updated.message || "Anadal GANO bilginiz kaydedildi.");
+      return true;
+    } catch (gpaError) {
+      setError(gpaError instanceof Error ? gpaError.message : "GANO bilgisi kaydedilemedi.");
+      return false;
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
   const createStudent = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     setSubmitting(true);
@@ -699,8 +722,8 @@ export default function AcademicPortal() {
       });
       await refreshStudentBundle(selectedStudentId, user);
       setNotice(user.roles.includes("KOORDINATOR")
-        ? "Belge güvenlik taramasından geçirilip öğrenci arşivine onaylı olarak eklendi."
-        : "Belge virüs taramasından geçirilip yüklendi ve koordinatör onayına sunuldu.");
+        ? "Belge öğrenci arşivine onaylı olarak eklendi."
+        : "Belge yüklendi ve koordinatör onayına sunuldu.");
       return true;
     } catch (uploadError) {
       setError(uploadError instanceof Error ? uploadError.message : "Belge yüklenemedi.");
@@ -1384,6 +1407,13 @@ export default function AcademicPortal() {
                   {STUDENT_STATUS_LABELS[selectedStudent.status] ?? selectedStudent.status}
                 </span>
                 <span className="text-xs text-[#64748b]">Kabul: {selectedStudent.admissionTerm}</span>
+                <span className="text-slate-300">·</span>
+                <span className="text-xs text-[#64748b]">
+                  <strong className="font-semibold text-[#334155]">Anadal GANO:</strong>{" "}
+                  {selectedStudent.gano != null
+                    ? selectedStudent.gano.toLocaleString("tr-TR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+                    : "—"}
+                </span>
               </div>
               <div className="flex flex-wrap items-center gap-2">
                 <button
@@ -1392,6 +1422,13 @@ export default function AcademicPortal() {
                   className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-[#334155] transition-colors hover:border-[#1c458b] hover:text-[#1c458b]"
                 >
                   <span>İletişim / Profil</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setGpaModalOpen(true)}
+                  className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-[#334155] transition-colors hover:border-[#1c458b] hover:text-[#1c458b]"
+                >
+                  <span>{selectedStudent.gano != null ? "GANO Bilgimi Güncelle" : "GANO Bilgimi Gir"}</span>
                 </button>
                 <button
                   type="button"
@@ -2420,6 +2457,20 @@ export default function AcademicPortal() {
             protocolProgress={protocolProgress}
             onClose={() => setPrintableFormOpen(false)}
           />
+          {gpaModalOpen && isStudent && (
+            <GpaEntryModal
+              key={`gpa-${selectedStudent.id}-${selectedStudent.gano ?? ""}`}
+              open={gpaModalOpen}
+              studentName={`${selectedStudent.fullName} (${selectedStudent.studentNumber})`}
+              initialGpa={selectedStudent.gano != null ? String(selectedStudent.gano) : ""}
+              gpaSource={selectedStudent.ganoSource ?? null}
+              submitting={submitting}
+              inputClass={inputClass}
+              primaryButtonClass={primaryButtonClass}
+              onClose={() => setGpaModalOpen(false)}
+              onSubmit={saveMyGpa}
+            />
+          )}
           {contactModalOpen && (
             <ContactInfoModal
               key={`${selectedStudent.id}-${selectedStudent.secondaryEmail ?? ""}-${selectedStudent.phone ?? ""}`}
